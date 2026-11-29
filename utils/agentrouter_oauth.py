@@ -21,6 +21,7 @@ GITHUB_AUTHORIZE = 'https://github.com/login/oauth/authorize'
 LINUXDO_AUTHORIZE = 'https://connect.linux.do/oauth2/authorize'
 LINUXDO_CALLBACK_PATH = '/oauth/linuxdo'
 LINUXDO_SESSION_FILE = 'linuxdo_sessions.json'
+GITHUB_SESSION_FILE = 'github_sessions.json'
 CF_WAIT_ROUNDS = 20
 CF_WAIT_MS = 2000
 GOTO_ATTEMPTS = 3
@@ -64,6 +65,15 @@ def _session_file() -> Path:
 	return Path(os.getenv('CHECKIN_STATE_DIR', '.')).resolve() / LINUXDO_SESSION_FILE
 
 
+def _github_session_file() -> Path:
+	return Path(os.getenv('CHECKIN_STATE_DIR', '.')).resolve() / GITHUB_SESSION_FILE
+
+
+def _github_source(account) -> str:
+	"""配置里手填的值；改了它就丢弃缓存的会话。"""
+	return str(getattr(account, 'github_cookies', None) or getattr(account, 'github_session', None) or '')
+
+
 def _account_key(account) -> str:
 	return str(account.api_user or account.name or 'default')
 
@@ -94,6 +104,42 @@ def save_linuxdo_session(account, cookie_str: str) -> None:
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
 	print(f'[INFO] {account.name or _account_key(account)}: LinuxDO 会话已刷新并保存到 {path.name}')
+
+
+def load_github_session(account) -> str | None:
+	"""读取上次刷新后的完整 GitHub cookie 头；配置里的值改过则忽略旧记录。"""
+	try:
+		data = json.loads(_github_session_file().read_text(encoding='utf-8'))
+	except (OSError, ValueError):
+		return None
+	entry = data.get(_account_key(account)) if isinstance(data, dict) else None
+	if not isinstance(entry, dict) or entry.get('source') != _github_source(account):
+		return None
+	value = entry.get('session')
+	return value if isinstance(value, str) and value else None
+
+
+def save_github_session(account, cookie_header: str) -> None:
+	"""GitHub 只认完整 cookie（缺 _device_id / __Host-* 就不算活跃），把刷新后的整串存下来。"""
+	path = _github_session_file()
+	try:
+		data = json.loads(path.read_text(encoding='utf-8'))
+	except (OSError, ValueError):
+		data = {}
+	if not isinstance(data, dict):
+		data = {}
+	data[_account_key(account)] = {'source': _github_source(account), 'session': cookie_header}
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def _github_cookie_header(client: httpx.Client) -> str:
+	"""把 jar 里 github.com 的 cookie 拼回 "name=value; ..."。"""
+	picked: dict[str, str] = {}
+	for cookie in client.cookies.jar:
+		if cookie.name and cookie.value and cookie.domain and 'github.com' in cookie.domain:
+			picked[cookie.name] = cookie.value
+	return '; '.join(f'{name}={value}' for name, value in picked.items())
 
 
 def _cookies_to_string(cookies: list[dict]) -> str:
@@ -199,20 +245,28 @@ async def _authorize_linuxdo(params: dict, session: str, *, use_proxy: bool) -> 
 
 async def relogin(client: httpx.Client, account, domain: str, *, use_proxy: bool = False) -> tuple[bool, str]:
 	"""静默重登录一次，触发服务端发放当日额度。"""
-	if account.github_session:
+	github_header = None
+	if getattr(account, 'github_session', None) or getattr(account, 'github_cookies', None):
 		provider = 'github'
 		linuxdo_session = None
+		github_header = (
+			load_github_session(account)
+			or getattr(account, 'github_cookies', None)
+			or f'user_session={account.github_session}; logged_in=yes'
+		)
 	else:
 		linuxdo_session = load_linuxdo_session(account) or account.linuxdo_session
 		if not linuxdo_session:
-			return False, '未配置 github_session 或 linuxdo_session，无法触发 AgentRouter 发奖'
+			return False, '未配置 github_session / github_cookies 或 linuxdo_session，无法触发 AgentRouter 发奖'
 		provider = 'linuxdo'
 
 	# 带上旧 session 取 state 会被服务端判为「state is empty or not same」，OAuth 交换必须用干净会话
 	saved = list(client.cookies.jar)
 	client.cookies.clear()
 	try:
-		body = await _exchange(client, account, domain, provider, linuxdo_session, use_proxy=use_proxy)
+		body = await _exchange(
+			client, account, domain, provider, linuxdo_session, github_header=github_header, use_proxy=use_proxy
+		)
 	finally:
 		fresh = list(client.cookies.jar)
 		client.cookies.clear()
@@ -233,6 +287,7 @@ async def _exchange(
 	provider: str,
 	linuxdo_session: str | None,
 	*,
+	github_header: str | None = None,
 	use_proxy: bool,
 ) -> dict:
 	# client_id 由平台自己发布，不写死
@@ -240,13 +295,18 @@ async def _exchange(
 	state = _get_json(client, f'{domain}/api/oauth/state', params={'mode': 'login'})['data']
 
 	if provider == 'github':
+		cookies = parse_cookie_string(github_header or f'user_session={account.github_session}; logged_in=yes')
 		code = _authorize(
 			client,
 			GITHUB_AUTHORIZE,
 			{'client_id': status['github_client_id'], 'state': state, 'scope': 'user:email'},
-			{'user_session': account.github_session, 'logged_in': 'yes'},
+			cookies,
 			'GitHub',
 		)
+		# 完整 cookie 才会刷新 GitHub 的活跃计时；把响应里新种的 cookie 存回去
+		refreshed = _github_cookie_header(client)
+		if refreshed:
+			save_github_session(account, refreshed)
 	else:
 		code, refreshed = await _authorize_linuxdo(
 			{'response_type': 'code', 'client_id': status['linuxdo_client_id'], 'state': state},

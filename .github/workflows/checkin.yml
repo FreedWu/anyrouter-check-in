@@ -82,6 +82,16 @@ jobs:
           linuxdo-sessions-${{ github.ref_name }}-
           linuxdo-sessions-
 
+    # GitHub 只认完整 cookie（缺 _device_id/__Host-* 就不算活跃），每次请求后把刷新值写回
+    - name: 恢复 GitHub 会话缓存
+      uses: actions/cache@v5
+      with:
+        path: github_sessions.json
+        key: github-sessions-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          github-sessions-${{ github.ref_name }}-
+          github-sessions-
+
     - name: 恢复浏览器 Profile 缓存
       uses: actions/cache@v5
       with:

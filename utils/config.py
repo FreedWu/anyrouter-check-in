@@ -156,6 +156,7 @@ class AccountConfig:
 	email: str | None = None
 	password: str | None = None
 	github_session: str | None = None
+	github_cookies: str | None = None
 	linuxdo_session: str | None = None
 
 	@classmethod
@@ -172,6 +173,7 @@ class AccountConfig:
 			email=data.get('email'),
 			password=data.get('password'),
 			github_session=data.get('github_session'),
+			github_cookies=data.get('github_cookies'),
 			linuxdo_session=data.get('linuxdo_session'),
 		)
 
