@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from datetime import datetime
+from urllib.parse import urlparse
 
 if hasattr(sys.stdout, 'reconfigure'):
 	sys.stdout.reconfigure(line_buffering=True)
@@ -20,6 +21,7 @@ from cloakbrowser import launch_async
 from dotenv import load_dotenv
 
 from utils import agentrouter_oauth
+from utils.anyrouter_session import load_refresh_state, save_refresh_state
 from utils.browser import (
 	BrowserLoginResult,
 	has_session_cookie,
@@ -34,6 +36,7 @@ from utils.browser import (
 	verify_browser_login,
 	wait_for_waf_ready,
 )
+from utils.checkin_record import load_today, record
 from utils.config import AccountConfig, AppConfig, load_accounts_config
 from utils.debug import debug_print, is_debug_enabled
 from utils.notify import notify
@@ -86,6 +89,67 @@ def parse_cookies(cookies_data):
 				cookies_dict[key] = value
 		return cookies_dict
 	return {}
+
+
+def bearer_token(cookies: dict) -> str | None:
+	"""anyrouter 新版用 JWT：凭据放在 cookies.session 里时按 Bearer 头发。"""
+	value = str(cookies.get('session') or '')
+	if value.startswith('Bearer '):
+		return value[7:].strip()
+	if value.startswith('eyJ') and value.count('.') == 2:
+		return value
+	return None
+
+
+def refresh_anyrouter_token(client, account, configured: str, domain: str, headers: dict) -> str | None:
+	"""new_api_refresh 换 15 分钟的 access_token；refresh token 单次使用且轮换，换完立刻存。"""
+	if not configured:
+		return None
+	state = load_refresh_state(account, configured)
+	host = urlparse(domain).hostname or domain
+	client.cookies.set('new_api_refresh', state['refresh'], domain=host)
+	client.cookies.set('new_api_has_session', state['has_session'], domain=host)
+	req_headers = dict(headers)
+	if state['sid']:
+		req_headers['X-Auth-Session'] = state['sid']
+	try:
+		response = client.post(f'{domain}/api/user/auth/refresh', headers=req_headers, timeout=30)
+	except Exception as e:
+		print(f'[WARN] {account.name}: anyrouter refresh failed - {str(e)[:60]}')
+		return None
+	if response.status_code != 200:
+		print(f'[WARN] {account.name}: anyrouter refresh HTTP {response.status_code}')
+		return None
+	try:
+		data = response.json().get('data') or {}
+	except ValueError:
+		return None
+	rotated = {'refresh': state['refresh'], 'has_session': state['has_session']}
+	for raw in response.headers.get_list('set-cookie'):
+		name, _, rest = raw.partition('=')
+		name = name.strip()
+		if name in ('new_api_refresh', 'new_api_has_session'):
+			value = rest.split(';', 1)[0]
+			if value:
+				rotated[name.removeprefix('new_api_')] = value
+	sid = str((data.get('session') or {}).get('sid') or state['sid'])
+	save_refresh_state(
+		account,
+		configured,
+		refresh=rotated['refresh'],
+		has_session=rotated['has_session'],
+		sid=sid,
+	)
+	return data.get('access_token')
+
+
+def checkin_disabled(client, domain: str, headers: dict) -> bool:
+	"""anyrouter 升级后签到是站点级开关，关了就跳过，别报 404 失败。"""
+	try:
+		response = client.get(f'{domain}/api/status', headers=headers, timeout=20)
+		return (response.json().get('data') or {}).get('checkin_enabled') is False
+	except Exception:
+		return False
 
 
 WAF_COOKIE_ATTEMPTS = 3
@@ -312,6 +376,11 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 
 	print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
 
+	if response.status_code == 404 and 'Invalid URL' in response.text:
+		# anyrouter 新版把签到做成站点开关，关掉时这个路由不存在
+		print(f'[INFO] {account_name}: 站点未开启签到（接口不存在），跳过')
+		return True
+
 	if response.status_code == 200:
 		try:
 			result = response.json()
@@ -439,6 +508,13 @@ async def run_check_in_requests(
 	use_proxy: bool = False,
 ) -> tuple[bool, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
+	bearer = bearer_token(all_cookies)
+	if bearer:
+		all_cookies = {name: value for name, value in all_cookies.items() if name != 'session'}
+	configured_refresh = str(all_cookies.get('new_api_refresh') or '')
+	if configured_refresh:
+		# 轮换后的 refresh 由 state 单独设置；配置里的旧值若留在 jar 里会重复发送，服务端取到旧的返回 401
+		all_cookies = {k: v for k, v in all_cookies.items() if k not in ('new_api_refresh', 'new_api_has_session')}
 	try:
 		client_kwargs: dict = {'http2': True, 'timeout': 30.0}
 		proxy_url = get_proxy_server(use_proxy=use_proxy)
@@ -467,6 +543,13 @@ async def run_check_in_requests(
 				'Sec-Fetch-Site': 'same-origin',
 			}
 
+			# anyrouter 新版：用 new_api_refresh 换 access_token（token 只有 15 分钟）
+			refreshed = refresh_anyrouter_token(client, account, configured_refresh, provider_config.domain, headers)
+			if refreshed:
+				bearer = refreshed
+			if bearer:
+				headers['Authorization'] = f'Bearer {bearer}'
+
 			api_user = api_user_override or account.api_user
 			if api_user:
 				headers[provider_config.api_user_key] = api_user
@@ -479,7 +562,11 @@ async def run_check_in_requests(
 				print(user_info_before.get('error', 'Unknown error'))
 
 			if provider_config.needs_manual_check_in():
-				success = execute_check_in(client, account_name, provider_config, headers)
+				if checkin_disabled(client, provider_config.domain, headers):
+					print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
+					success = True
+				else:
+					success = execute_check_in(client, account_name, provider_config, headers)
 				user_info_after = get_user_info(client, headers, user_info_url)
 				return success, user_info_before, user_info_after
 
@@ -548,9 +635,23 @@ async def main():
 	for i, account in enumerate(accounts):
 		account_key = f'account_{i + 1}'
 		try:
+			recorded = load_today(account)
+			if recorded:
+				account_name = account.get_display_name(i)
+				print(f'[INFO] {account_name}: 今日已签到（{recorded.get("at", "")}），跳过')
+				success_count += 1
+				if recorded.get('quota') is not None:
+					current_balances[account_key] = {'quota': recorded['quota'], 'used': recorded.get('used') or 0}
+				continue
+
 			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
 			if success:
 				success_count += 1
+				record(
+					account,
+					quota=user_info_after['quota'] if user_info_after and user_info_after.get('success') else None,
+					used=user_info_after['used_quota'] if user_info_after and user_info_after.get('success') else None,
+				)
 
 			should_notify_this_account = False
 

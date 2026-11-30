@@ -92,6 +92,16 @@ jobs:
           github-sessions-${{ github.ref_name }}-
           github-sessions-
 
+    # 当日已签到就跳过；CI 每次新 runner，不缓存这个文件功能就失效
+    - name: 恢复签到记录缓存
+      uses: actions/cache@v5
+      with:
+        path: checkin_records.json
+        key: checkin-records-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          checkin-records-${{ github.ref_name }}-
+          checkin-records-
+
     - name: 恢复浏览器 Profile 缓存
       uses: actions/cache@v5
       with:

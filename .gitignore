@@ -11,6 +11,8 @@ htmlcov
 balance_hash.txt
 linuxdo_sessions.json
 github_sessions.json
+anyrouter_sessions.json
+checkin_records.json
 secrets/
 .browser_profiles
 checkin_screenshots
