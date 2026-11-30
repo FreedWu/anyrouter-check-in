@@ -631,6 +631,9 @@ async def main():
 	account_check_in_details = {}
 	need_notify = False
 	balance_changed = False
+	ran_any = False
+	skipped_count = 0
+	skip_lines = []
 
 	for i, account in enumerate(accounts):
 		account_key = f'account_{i + 1}'
@@ -640,10 +643,18 @@ async def main():
 				account_name = account.get_display_name(i)
 				print(f'[INFO] {account_name}: 今日已签到（{recorded.get("at", "")}），跳过')
 				success_count += 1
+				skipped_count += 1
 				if recorded.get('quota') is not None:
 					current_balances[account_key] = {'quota': recorded['quota'], 'used': recorded.get('used') or 0}
+					skip_lines.append(
+						f'[SKIP] {account_name}: 今日已签到（{recorded.get("at", "")}），'
+						f'余额 ${recorded["quota"]:.2f}  |  累计消耗 ${recorded.get("used") or 0:.2f}'
+					)
+				else:
+					skip_lines.append(f'[SKIP] {account_name}: 今日已签到（{recorded.get("at", "")}）')
 				continue
 
+			ran_any = True
 			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
 			if success:
 				success_count += 1
@@ -720,7 +731,12 @@ async def main():
 		else:
 			print('[INFO] No balance changes detected')
 
-	if balance_changed:
+	# 有账号实际执行了签到（不是整天跳过）就发通知，即使余额没变
+	if ran_any:
+		need_notify = True
+		print('[NOTIFY] Check-in executed, will send notification')
+
+	if balance_changed or ran_any:
 		for i, account in enumerate(accounts):
 			account_key = f'account_{i + 1}'
 			if account_key in account_check_in_details:
@@ -733,12 +749,18 @@ async def main():
 	if current_balance_hash:
 		save_balance_hash(current_balance_hash)
 
+	# 跳过的账号也列出来，避免通知里只出现当天实际跑的少数账号
+	if skip_lines:
+		notification_content.append('\n'.join(skip_lines))
+
 	if need_notify and notification_content:
 		summary = [
 			'[STATS] Check-in result statistics:',
 			f'[SUCCESS] Success: {success_count}/{total_count}',
 			f'[FAIL] Failed: {total_count - success_count}/{total_count}',
 		]
+		if skipped_count:
+			summary.insert(2, f'[SKIP] Already checked in today: {skipped_count}')
 
 		if success_count == total_count:
 			summary.append('[SUCCESS] All accounts check-in successful!')
