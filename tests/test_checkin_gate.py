@@ -35,15 +35,26 @@ async def _run(account, provider):
 	return await checkin.run_check_in_requests({'a': 'b'}, account, 'acc', provider)
 
 
-async def test_manual_check_in_fails_without_balance_increase(monkeypatch):
+async def test_manual_check_in_is_pending_without_balance_increase(monkeypatch):
 	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.0))
 	monkeypatch.setattr(checkin, 'checkin_disabled', lambda *a: False)
 	monkeypatch.setattr(checkin, 'execute_check_in', lambda *a: True)
 	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='anyrouter', name='acc')
 	provider = ProviderConfig(name='anyrouter', domain='https://example.com', sign_in_path='/api/user/checkin')
 
-	success, _, _ = await _run(account, provider)
-	assert success is False
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'pending'
+
+
+async def test_manual_check_in_fails_on_api_error(monkeypatch):
+	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.0))
+	monkeypatch.setattr(checkin, 'checkin_disabled', lambda *a: False)
+	monkeypatch.setattr(checkin, 'execute_check_in', lambda *a: False)
+	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='anyrouter', name='acc')
+	provider = ProviderConfig(name='anyrouter', domain='https://example.com', sign_in_path='/api/user/checkin')
+
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'failed'
 
 
 async def test_manual_check_in_succeeds_with_balance_increase(monkeypatch):
@@ -53,8 +64,8 @@ async def test_manual_check_in_succeeds_with_balance_increase(monkeypatch):
 	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='anyrouter', name='acc')
 	provider = ProviderConfig(name='anyrouter', domain='https://example.com', sign_in_path='/api/user/checkin')
 
-	success, _, _ = await _run(account, provider)
-	assert success is True
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'success'
 
 
 async def test_manual_check_in_unknown_balance_is_not_recorded(monkeypatch):
@@ -64,8 +75,8 @@ async def test_manual_check_in_unknown_balance_is_not_recorded(monkeypatch):
 	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='anyrouter', name='acc')
 	provider = ProviderConfig(name='anyrouter', domain='https://example.com', sign_in_path='/api/user/checkin')
 
-	success, _, _ = await _run(account, provider)
-	assert success is False
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'pending'
 
 
 async def test_agentrouter_relogin_requires_balance_increase(monkeypatch):
@@ -77,9 +88,9 @@ async def test_agentrouter_relogin_requires_balance_increase(monkeypatch):
 	provider = ProviderConfig(name='agentrouter', domain='https://agent.example', sign_in_path=None)
 
 	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.0))
-	success, _, _ = await _run(account, provider)
-	assert success is False
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'pending'
 
 	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.5))
-	success, _, _ = await _run(account, provider)
-	assert success is True
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'success'

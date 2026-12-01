@@ -454,14 +454,14 @@ def format_check_in_notification(detail: dict) -> str:
 
 
 async def check_in_account(account: AccountConfig, account_index: int, app_config: AppConfig):
-	"""为单个账号执行签到操作"""
+	"""为单个账号执行签到操作；返回 success / pending（余额未确认增加）/ failed。"""
 	account_name = account.get_display_name(account_index)
 	print(f'\n[PROCESSING] Starting to process {account_name}')
 
 	provider_config = app_config.get_provider(account.provider)
 	if not provider_config:
 		print(f'[FAILED] {account_name}: Provider "{account.provider}" not found in configuration')
-		return False, None, None
+		return 'failed', None, None
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
 
@@ -485,17 +485,17 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 			auth_method = 'email/password'
 		else:
 			print(f'[FAILED] {account_name}: Email/password login failed, will not use stale session cookies')
-			return False, None, None
+			return 'failed', None, None
 	else:
 		user_cookies = parse_cookies(account.cookies)
 		if not user_cookies:
 			print(f'[FAILED] {account_name}: Invalid configuration format')
-			return False, None, None
+			return 'failed', None, None
 		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
 		auth_method = 'session cookies'
 
 	if not all_cookies:
-		return False, None, None
+		return 'failed', None, None
 
 	print(f'[AUTH] {account_name}: Using auth method -> {auth_method}')
 
@@ -517,7 +517,7 @@ async def run_check_in_requests(
 	*,
 	api_user_override: str | None = None,
 	use_proxy: bool = False,
-) -> tuple[bool, dict | None, dict | None]:
+) -> tuple[str, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
 	bearer = bearer_token(all_cookies)
 	if bearer:
@@ -578,13 +578,16 @@ async def run_check_in_requests(
 					print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
 				else:
 					result = execute_check_in(client, account_name, provider_config, headers)
-				success = result is not False
 				user_info_after = get_user_info(client, headers, user_info_url)
-				# 接口说成功不等于到账：只有确认余额增加才算成功并记录，否则下次运行重试
-				if result is True and balance_increased(user_info_before, user_info_after) is not True:
-					print(f'[FAILED] {account_name}: 签到接口返回成功但余额未增加，按失败处理（不记录）')
-					success = False
-				return success, user_info_before, user_info_after
+				if result is None:
+					return 'success', user_info_before, user_info_after
+				# 接口说成功不等于到账：余额真增加才算成功并记录
+				if balance_increased(user_info_before, user_info_after) is True:
+					return 'success', user_info_before, user_info_after
+				if result is False:
+					return 'failed', user_info_before, user_info_after
+				print(f'[PENDING] {account_name}: 签到接口返回成功但余额未增加，不记录，下次运行重试')
+				return 'pending', user_info_before, user_info_after
 
 			# agentrouter 没有签到接口，额度只在登录鉴权回调里发放
 			if account.provider == 'agentrouter':
@@ -594,25 +597,27 @@ async def run_check_in_requests(
 				print(f'[{"SUCCESS" if ok else "FAILED"}] {account_name}: {message}')
 				user_info_after = get_user_info(client, headers, user_info_url)
 				# 登录成功不代表发了当日额度；同样只认余额增加
-				if ok and balance_increased(user_info_before, user_info_after) is not True:
-					print(f'[FAILED] {account_name}: 登录成功但余额未增加，按失败处理（不记录）')
-					ok = False
-				return ok, user_info_before, user_info_after
+				if balance_increased(user_info_before, user_info_after) is True:
+					return 'success', user_info_before, user_info_after
+				if not ok:
+					return 'failed', user_info_before, user_info_after
+				print(f'[PENDING] {account_name}: 登录成功但余额未增加，不记录，下次运行重试')
+				return 'pending', user_info_before, user_info_after
 
 			user_info_after = get_user_info(client, headers, user_info_url)
 			if user_info_after and user_info_after.get('success'):
-				if balance_increased(user_info_before, user_info_after) is not True:
-					print(f'[FAILED] {account_name}: 自动签到未带来余额变化，按失败处理（不记录）')
-					return False, user_info_before, user_info_after
-				print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
-				return True, user_info_before, user_info_after
+				if balance_increased(user_info_before, user_info_after) is True:
+					print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
+					return 'success', user_info_before, user_info_after
+				print(f'[PENDING] {account_name}: 自动签到未带来余额变化，不记录，下次运行重试')
+				return 'pending', user_info_before, user_info_after
 			error = user_info_after.get('error', 'Unknown error') if user_info_after else 'Unknown error'
 			print(f'[FAILED] {account_name}: Auto check-in failed - {error}')
-			return False, user_info_before, user_info_after
+			return 'failed', user_info_before, user_info_after
 
 	except Exception as e:
 		print(f'[FAILED] {account_name}: Error occurred during check-in process - {str(e)[:50]}...')
-		return False, None, None
+		return 'failed', None, None
 
 
 async def main():
@@ -648,6 +653,8 @@ async def main():
 	last_balance_hash = load_balance_hash()
 
 	success_count = 0
+	pending_count = 0
+	failure_count = 0
 	total_count = len(accounts)
 	notification_content = []
 	current_balances = {}
@@ -678,22 +685,28 @@ async def main():
 				continue
 
 			ran_any = True
-			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
-			if success:
+			outcome, user_info_before, user_info_after = await check_in_account(account, i, app_config)
+			if outcome == 'success':
 				success_count += 1
 				record(
 					account,
 					quota=user_info_after['quota'] if user_info_after and user_info_after.get('success') else None,
 					used=user_info_after['used_quota'] if user_info_after and user_info_after.get('success') else None,
 				)
+			elif outcome == 'pending':
+				pending_count += 1
+			else:
+				failure_count += 1
 
 			should_notify_this_account = False
 
-			if not success:
+			if outcome == 'failed':
 				should_notify_this_account = True
 				need_notify = True
 				account_name = account.get_display_name(i)
 				print(f'[NOTIFY] {account_name} failed, will send notification')
+			elif outcome == 'pending':
+				should_notify_this_account = True
 
 			if user_info_after and user_info_after.get('success'):
 				current_quota = user_info_after['quota']
@@ -722,13 +735,15 @@ async def main():
 						'check_in_reward': check_in_reward,
 						'usage_increase': usage_increase,
 						'balance_change': balance_change,
-						'success': success,
+						'success': outcome == 'success',
 					}
 
 			if should_notify_this_account:
 				account_name = account.get_display_name(i)
-				status = '[SUCCESS]' if success else '[FAIL]'
+				status = '[PENDING]' if outcome == 'pending' else '[FAIL]'
 				account_result = f'{status} {account_name}'
+				if outcome == 'pending':
+					account_result += '\n余额未确认增加，不记录，下次运行重试'
 				if user_info_after and user_info_after.get('success'):
 					account_result += f'\n{user_info_after["display"]}'
 				elif user_info_after:
@@ -738,6 +753,7 @@ async def main():
 		except Exception as e:
 			account_name = account.get_display_name(i)
 			print(f'[FAILED] {account_name} processing exception: {e}')
+			failure_count += 1
 			need_notify = True
 			notification_content.append(f'[FAIL] {account_name} exception: {str(e)[:50]}...')
 
@@ -780,15 +796,19 @@ async def main():
 		summary = [
 			'[STATS] Check-in result statistics:',
 			f'[SUCCESS] Success: {success_count}/{total_count}',
-			f'[FAIL] Failed: {total_count - success_count}/{total_count}',
+			f'[FAIL] Failed: {failure_count}/{total_count}',
 		]
 		if skipped_count:
 			summary.insert(2, f'[SKIP] Already checked in today: {skipped_count}')
+		if pending_count:
+			summary.insert(2, f'[PENDING] Awaiting balance change: {pending_count}')
 
 		if success_count == total_count:
 			summary.append('[SUCCESS] All accounts check-in successful!')
 		elif success_count > 0:
 			summary.append('[WARN] Some accounts check-in successful')
+		elif pending_count and not failure_count:
+			summary.append('[INFO] None confirmed yet, will retry next run')
 		else:
 			summary.append('[ERROR] All accounts check-in failed')
 
@@ -813,7 +833,8 @@ async def main():
 	else:
 		print('[INFO] All accounts successful and no balance changes detected, notification skipped')
 
-	sys.exit(0 if success_count > 0 else 1)
+	# pending 只是还没到账，不算任务失败
+	sys.exit(0 if success_count > 0 or (failure_count == 0 and pending_count > 0) else 1)
 
 
 def run_main():
