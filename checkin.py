@@ -743,7 +743,7 @@ async def main():
 				status = '[PENDING]' if outcome == 'pending' else '[FAIL]'
 				account_result = f'{status} {account_name}'
 				if outcome == 'pending':
-					account_result += '\n余额未确认增加，不记录，下次运行重试'
+					account_result += '\n余额未增加，下次重试'
 				if user_info_after and user_info_after.get('success'):
 					account_result += f'\n{user_info_after["display"]}'
 				elif user_info_after:
@@ -801,7 +801,7 @@ async def main():
 		if skipped_count:
 			summary.insert(2, f'[SKIP] Already checked in today: {skipped_count}')
 		if pending_count:
-			summary.insert(2, f'[PENDING] Awaiting balance change: {pending_count}')
+			summary.insert(2, f'[PENDING] Pending: {pending_count}/{total_count}')
 
 		if success_count == total_count:
 			summary.append('[SUCCESS] All accounts check-in successful!')
