@@ -4,7 +4,7 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from checkin import generate_balance_hash
+from checkin import balance_increased, generate_balance_hash
 
 
 def test_balance_hash_changes_when_quota_changes():
@@ -32,3 +32,24 @@ def test_balance_hash_is_stable_for_equivalent_balances():
 	}
 
 	assert generate_balance_hash(left) == generate_balance_hash(right)
+
+
+def _snapshot(quota, used):
+	return {'success': True, 'quota': quota, 'used_quota': used}
+
+
+def test_balance_increased_detects_reward():
+	assert balance_increased(_snapshot(100.0, 0.0), _snapshot(100.1, 0.0)) is True
+
+
+def test_balance_increased_false_when_unchanged():
+	assert balance_increased(_snapshot(100.0, 0.0), _snapshot(100.0, 0.0)) is False
+
+
+def test_balance_increased_ignores_usage_during_check_in():
+	assert balance_increased(_snapshot(100.0, 0.0), _snapshot(99.9, 0.1)) is False
+
+
+def test_balance_increased_unknown_without_snapshot():
+	assert balance_increased(None, _snapshot(1.0, 0.0)) is None
+	assert balance_increased(_snapshot(1.0, 0.0), {'success': False}) is None

@@ -343,6 +343,16 @@ def get_user_info(client, headers, user_info_url: str):
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
 
 
+def balance_increased(before: dict | None, after: dict | None) -> bool | None:
+	"""签到前后总额度（余额+已用）是否增加；快照无效时返回 None。
+
+	奖励进余额，期间消耗只是余额挪到已用，所以看总额才能区分奖励和消费。
+	"""
+	if not (before and before.get('success') and after and after.get('success')):
+		return None
+	return (after['quota'] + after['used_quota']) > (before['quota'] + before['used_quota'])
+
+
 async def prepare_cookies(account_name: str, provider_config, user_cookies: dict) -> dict | None:
 	"""准备请求所需的 cookies（可能包含 WAF cookies）"""
 	waf_cookies = {}
@@ -364,8 +374,8 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 	return {**waf_cookies, **user_cookies}
 
 
-def execute_check_in(client, account_name: str, provider_config, headers: dict):
-	"""执行签到请求"""
+def execute_check_in(client, account_name: str, provider_config, headers: dict) -> bool | None:
+	"""执行签到请求；接口不存在（站点关签到）时返回 None，表示跳过而非失败。"""
 	print(f'[NETWORK] {account_name}: Executing check-in')
 
 	checkin_headers = headers.copy()
@@ -379,7 +389,7 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 	if response.status_code == 404 and 'Invalid URL' in response.text:
 		# anyrouter 新版把签到做成站点开关，关掉时这个路由不存在
 		print(f'[INFO] {account_name}: 站点未开启签到（接口不存在），跳过')
-		return True
+		return None
 
 	if response.status_code == 200:
 		try:
@@ -562,12 +572,17 @@ async def run_check_in_requests(
 				print(user_info_before.get('error', 'Unknown error'))
 
 			if provider_config.needs_manual_check_in():
+				result = None
 				if checkin_disabled(client, provider_config.domain, headers):
 					print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
-					success = True
 				else:
-					success = execute_check_in(client, account_name, provider_config, headers)
+					result = execute_check_in(client, account_name, provider_config, headers)
+				success = result is not False
 				user_info_after = get_user_info(client, headers, user_info_url)
+				# 接口说成功不等于到账：余额没涨按失败处理，不记录，下次运行还会重试
+				if result is True and balance_increased(user_info_before, user_info_after) is False:
+					print(f'[FAILED] {account_name}: 签到接口返回成功但余额未变化，按失败处理')
+					success = False
 				return success, user_info_before, user_info_after
 
 			# agentrouter 没有签到接口，额度只在登录鉴权回调里发放
