@@ -401,7 +401,8 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict) 
 				error_msg = result.get('msg', result.get('message', 'Unknown error'))
 				already_checked_keywords = ['已经签到', '已签到', '重复签到', 'already checked', 'already signed']
 				if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
-					print(f'[SUCCESS] {account_name}: Already checked in today')
+					# 站点提示已签到时，服务端日期边界可能和本地不一样；最终由余额是否变化判断
+					print(f'[INFO] {account_name}: 站点提示今日已签到，等待余额确认')
 					return True
 				print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
 				return False
@@ -579,9 +580,9 @@ async def run_check_in_requests(
 					result = execute_check_in(client, account_name, provider_config, headers)
 				success = result is not False
 				user_info_after = get_user_info(client, headers, user_info_url)
-				# 接口说成功不等于到账：余额没涨按失败处理，不记录，下次运行还会重试
-				if result is True and balance_increased(user_info_before, user_info_after) is False:
-					print(f'[FAILED] {account_name}: 签到接口返回成功但余额未变化，按失败处理')
+				# 接口说成功不等于到账：只有确认余额增加才算成功并记录，否则下次运行重试
+				if result is True and balance_increased(user_info_before, user_info_after) is not True:
+					print(f'[FAILED] {account_name}: 签到接口返回成功但余额未增加，按失败处理（不记录）')
 					success = False
 				return success, user_info_before, user_info_after
 
@@ -592,10 +593,17 @@ async def run_check_in_requests(
 				)
 				print(f'[{"SUCCESS" if ok else "FAILED"}] {account_name}: {message}')
 				user_info_after = get_user_info(client, headers, user_info_url)
+				# 登录成功不代表发了当日额度；同样只认余额增加
+				if ok and balance_increased(user_info_before, user_info_after) is not True:
+					print(f'[FAILED] {account_name}: 登录成功但余额未增加，按失败处理（不记录）')
+					ok = False
 				return ok, user_info_before, user_info_after
 
 			user_info_after = get_user_info(client, headers, user_info_url)
 			if user_info_after and user_info_after.get('success'):
+				if balance_increased(user_info_before, user_info_after) is not True:
+					print(f'[FAILED] {account_name}: 自动签到未带来余额变化，按失败处理（不记录）')
+					return False, user_info_before, user_info_after
 				print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
 				return True, user_info_before, user_info_after
 			error = user_info_after.get('error', 'Unknown error') if user_info_after else 'Unknown error'
