@@ -79,9 +79,9 @@ async def test_manual_check_in_unknown_balance_is_not_recorded(monkeypatch):
 	assert outcome == 'pending'
 
 
-async def test_agentrouter_relogin_requires_balance_increase(monkeypatch):
+async def test_agentrouter_relogin_uses_checked_in_flag(monkeypatch):
 	async def relogin(*args, **kwargs):
-		return True, '登录成功，今日已签到'
+		return True, False, '登录成功，今日已签到'
 
 	monkeypatch.setattr(checkin.agentrouter_oauth, 'relogin', relogin)
 	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='agentrouter', name='acc')
@@ -92,5 +92,18 @@ async def test_agentrouter_relogin_requires_balance_increase(monkeypatch):
 	assert outcome == 'pending'
 
 	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.5))
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'success'
+
+
+async def test_agentrouter_relogin_succeeds_when_checked_in_but_before_snapshot_failed(monkeypatch):
+	async def relogin(*args, **kwargs):
+		return True, True, '签到成功，额度已到账'
+
+	monkeypatch.setattr(checkin.agentrouter_oauth, 'relogin', relogin)
+	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='agentrouter', name='acc')
+	provider = ProviderConfig(name='agentrouter', domain='https://agent.example', sign_in_path=None)
+
+	_stub_user_info(monkeypatch, None, _snapshot(100.0))
 	outcome, _, _ = await _run(account, provider)
 	assert outcome == 'success'

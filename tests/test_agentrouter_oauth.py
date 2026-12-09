@@ -1,10 +1,14 @@
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from utils import agentrouter_oauth
 from utils.agentrouter_oauth import (
 	_cookies_to_string,
 	extract_code,
@@ -58,6 +62,28 @@ def test_github_session_ignored_after_cookies_change(tmp_path, monkeypatch):
 	save_github_session(account, 'user_session=b')
 	account.github_cookies = 'user_session=manual'
 	assert load_github_session(account) is None
+
+
+def test_relogin_replaces_stale_session_cookie(tmp_path, monkeypatch):
+	"""配置里的旧 session 必须被回调新签发的那条替换，否则同名并发服务端取到旧值 401。"""
+	monkeypatch.setenv('CHECKIN_STATE_DIR', str(tmp_path))
+
+	async def fake_exchange(client, account, domain, provider, linuxdo_session, *, github_header=None, use_proxy):
+		client.cookies.set('session', 'fresh', domain='agentrouter.org')
+		return {'success': True, 'data': {'checked_in': True}}
+
+	monkeypatch.setattr(agentrouter_oauth, '_exchange', fake_exchange)
+	account = SimpleNamespace(
+		name='acc', api_user='1', github_session=None, github_cookies='user_session=x; _device_id=d'
+	)
+	client = httpx.Client()
+	client.cookies.update({'session': 'stale', 'acw_tc': 'waf'})
+
+	ok, checked_in, _ = asyncio.run(agentrouter_oauth.relogin(client, account, 'https://agentrouter.org'))
+
+	assert (ok, checked_in) == (True, True)
+	assert [c.value for c in client.cookies.jar if c.name == 'session'] == ['fresh']
+	assert any(c.name == 'acw_tc' for c in client.cookies.jar)
 
 
 def test_cookies_to_string_keeps_linuxdo_only():

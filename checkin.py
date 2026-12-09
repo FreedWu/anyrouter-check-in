@@ -591,17 +591,19 @@ async def run_check_in_requests(
 
 			# agentrouter 没有签到接口，额度只在登录鉴权回调里发放
 			if account.provider == 'agentrouter':
-				ok, message = await agentrouter_oauth.relogin(
+				ok, checked_in, message = await agentrouter_oauth.relogin(
 					client, account, provider_config.domain, use_proxy=use_proxy
 				)
 				print(f'[{"SUCCESS" if ok else "FAILED"}] {account_name}: {message}')
 				user_info_after = get_user_info(client, headers, user_info_url)
-				# 登录成功不代表发了当日额度；同样只认余额增加
 				if balance_increased(user_info_before, user_info_after) is True:
 					return 'success', user_info_before, user_info_after
 				if not ok:
 					return 'failed', user_info_before, user_info_after
-				print(f'[PENDING] {account_name}: 登录成功但余额未增加，不记录，下次运行重试')
+				# 配置里的旧 session 失效时拿不到签到前余额，无法比对；checked_in 表示今日已签到
+				if checked_in:
+					return 'success', user_info_before, user_info_after
+				print(f'[PENDING] {account_name}: 登录成功但今日未签到，不记录，下次运行重试')
 				return 'pending', user_info_before, user_info_after
 
 			user_info_after = get_user_info(client, headers, user_info_url)

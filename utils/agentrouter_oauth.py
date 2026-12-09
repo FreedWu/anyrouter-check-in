@@ -243,8 +243,10 @@ async def _authorize_linuxdo(params: dict, session: str, *, use_proxy: bool) -> 
 		await browser.close()
 
 
-async def relogin(client: httpx.Client, account, domain: str, *, use_proxy: bool = False) -> tuple[bool, str]:
-	"""静默重登录一次，触发服务端发放当日额度。"""
+async def relogin(
+	client: httpx.Client, account, domain: str, *, use_proxy: bool = False
+) -> tuple[bool, bool, str]:
+	"""静默重登录一次，触发服务端发放当日额度；返回 (登录成功, 今日已签到, 说明)。"""
 	github_header = None
 	if getattr(account, 'github_session', None) or getattr(account, 'github_cookies', None):
 		provider = 'github'
@@ -257,7 +259,7 @@ async def relogin(client: httpx.Client, account, domain: str, *, use_proxy: bool
 	else:
 		linuxdo_session = load_linuxdo_session(account) or account.linuxdo_session
 		if not linuxdo_session:
-			return False, '未配置 github_session / github_cookies 或 linuxdo_session，无法触发 AgentRouter 发奖'
+			return False, False, '未配置 github_session / github_cookies 或 linuxdo_session，无法触发 AgentRouter 发奖'
 		provider = 'linuxdo'
 
 	# 带上旧 session 取 state 会被服务端判为「state is empty or not same」，OAuth 交换必须用干净会话
@@ -269,15 +271,21 @@ async def relogin(client: httpx.Client, account, domain: str, *, use_proxy: bool
 		)
 	finally:
 		fresh = list(client.cookies.jar)
+		fresh_names = {cookie.name for cookie in fresh}
 		client.cookies.clear()
-		for cookie in saved + fresh:  # 回调新种的 session 覆盖旧的
+		for cookie in saved:
+			# 旧 session 和回调新签发的同名 cookie 会一起发出去，服务端取到旧值就 401
+			if cookie.name == 'session' and cookie.name in fresh_names:
+				continue
+			client.cookies.jar.set_cookie(cookie)
+		for cookie in fresh:
 			client.cookies.jar.set_cookie(cookie)
 
 	if not body.get('success'):
-		return False, body.get('message', 'OAuth 回调登录失败')
+		return False, False, body.get('message', 'OAuth 回调登录失败')
 
 	checked_in = bool((body.get('data') or {}).get('checked_in'))
-	return True, '签到成功，额度已到账' if checked_in else '登录成功，今日已签到'
+	return True, checked_in, '签到成功，额度已到账' if checked_in else '登录成功，今日已签到'
 
 
 async def _exchange(
