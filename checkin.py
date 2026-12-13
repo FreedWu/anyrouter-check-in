@@ -321,22 +321,27 @@ async def login_with_credentials(
 		return None
 
 
-def get_user_info(client, headers, user_info_url: str):
-	"""获取用户信息"""
+def get_user_info(client, headers, user_info_url: str, provider_config):
+	"""获取用户信息；余额字段与单位由 provider 配置决定（new-api 是 quota/500000，sub2api 是 balance）"""
 	try:
 		response = client.get(user_info_url, headers=headers, timeout=30)
 
 		if response.status_code == 200:
 			data = response.json()
-			if data.get('success'):
+			if data.get('success') or data.get('code') == 0:
 				user_data = data.get('data', {})
-				quota = round(user_data.get('quota', 0) / 500000, 2)
-				used_quota = round(user_data.get('used_quota', 0) / 500000, 2)
+				scale = provider_config.quota_scale
+				quota = round(user_data.get(provider_config.quota_field, 0) / scale, 2)
+				used_quota = 0
+				display = f':money: Current balance: ${quota}'
+				if provider_config.used_quota_field:
+					used_quota = round(user_data.get(provider_config.used_quota_field, 0) / scale, 2)
+					display += f', Used: ${used_quota}'
 				return {
 					'success': True,
 					'quota': quota,
 					'used_quota': used_quota,
-					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
+					'display': display,
 				}
 		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
@@ -391,31 +396,38 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict) 
 		print(f'[INFO] {account_name}: 站点未开启签到（接口不存在），跳过')
 		return None
 
-	if response.status_code == 200:
-		try:
-			result = response.json()
-			if result.get('ret') == 1 or result.get('code') == 0 or result.get('success'):
-				print(f'[SUCCESS] {account_name}: Check-in successful!')
-				return True
-			else:
-				error_msg = result.get('msg', result.get('message', 'Unknown error'))
-				already_checked_keywords = ['已经签到', '已签到', '重复签到', 'already checked', 'already signed']
-				if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
-					# 站点提示已签到时，服务端日期边界可能和本地不一样；最终由余额是否变化判断
-					print(f'[INFO] {account_name}: 站点提示今日已签到，等待余额确认')
-					return True
-				print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
-				return False
-		except json.JSONDecodeError:
-			if 'success' in response.text.lower():
-				print(f'[SUCCESS] {account_name}: Check-in successful!')
-				return True
-			else:
-				print(f'[FAILED] {account_name}: Check-in failed - Invalid response format')
-				return False
-	else:
-		print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
+	try:
+		result = response.json()
+	except json.JSONDecodeError:
+		result = None
+
+	# 重复签到可能返回 4xx + reason（如 sub2api 的 CHECKIN_ALREADY_CLAIMED），所以不只看 200
+	if isinstance(result, dict):
+		if result.get('ret') == 1 or result.get('code') == 0 or result.get('success'):
+			print(f'[SUCCESS] {account_name}: Check-in successful!')
+			return True
+		error_msg = result.get('msg', result.get('message', 'Unknown error'))
+		error_text = f'{error_msg} {result.get("reason") or ""}'.lower()
+		already_checked_keywords = [
+			'已经签到',
+			'已签到',
+			'重复签到',
+			'already checked',
+			'already signed',
+			'checkin_already_claimed',
+		]
+		if any(keyword in error_text for keyword in already_checked_keywords):
+			# 站点提示已签到时，服务端日期边界可能和本地不一样；最终由余额是否变化判断
+			print(f'[INFO] {account_name}: 站点提示今日已签到，等待余额确认')
+			return True
+		print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}: {error_msg}')
 		return False
+
+	if response.status_code == 200 and 'success' in response.text.lower():
+		print(f'[SUCCESS] {account_name}: Check-in successful!')
+		return True
+	print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
+	return False
 
 
 def format_check_in_notification(detail: dict) -> str:
@@ -519,7 +531,7 @@ async def run_check_in_requests(
 	use_proxy: bool = False,
 ) -> tuple[str, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
-	bearer = bearer_token(all_cookies)
+	bearer = bearer_token(all_cookies) if provider_config.session_cookie_as_bearer else None
 	if bearer:
 		all_cookies = {name: value for name, value in all_cookies.items() if name != 'session'}
 	configured_refresh = str(all_cookies.get('new_api_refresh') or '')
@@ -566,7 +578,7 @@ async def run_check_in_requests(
 				headers[provider_config.api_user_key] = api_user
 
 			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
-			user_info_before = get_user_info(client, headers, user_info_url)
+			user_info_before = get_user_info(client, headers, user_info_url, provider_config)
 			if user_info_before and user_info_before.get('success'):
 				print(user_info_before['display'])
 			elif user_info_before:
@@ -578,7 +590,7 @@ async def run_check_in_requests(
 					print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
 				else:
 					result = execute_check_in(client, account_name, provider_config, headers)
-				user_info_after = get_user_info(client, headers, user_info_url)
+				user_info_after = get_user_info(client, headers, user_info_url, provider_config)
 				if result is None:
 					return 'success', user_info_before, user_info_after
 				# 接口说成功不等于到账：余额真增加才算成功并记录
@@ -595,7 +607,7 @@ async def run_check_in_requests(
 					client, account, provider_config.domain, use_proxy=use_proxy
 				)
 				print(f'[{"SUCCESS" if ok else "FAILED"}] {account_name}: {message}')
-				user_info_after = get_user_info(client, headers, user_info_url)
+				user_info_after = get_user_info(client, headers, user_info_url, provider_config)
 				if balance_increased(user_info_before, user_info_after) is True:
 					return 'success', user_info_before, user_info_after
 				if not ok:
@@ -606,7 +618,7 @@ async def run_check_in_requests(
 				print(f'[PENDING] {account_name}: 登录成功但今日未签到，不记录，下次运行重试')
 				return 'pending', user_info_before, user_info_after
 
-			user_info_after = get_user_info(client, headers, user_info_url)
+			user_info_after = get_user_info(client, headers, user_info_url, provider_config)
 			if user_info_after and user_info_after.get('success'):
 				if balance_increased(user_info_before, user_info_after) is True:
 					print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')

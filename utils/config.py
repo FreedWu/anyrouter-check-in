@@ -23,6 +23,10 @@ class ProviderConfig:
 	waf_cookie_names: List[str] | None = None
 	use_proxy: bool = False
 	persist_profile: bool = False
+	quota_field: str = 'quota'
+	used_quota_field: str | None = 'used_quota'
+	quota_scale: float = 500000
+	session_cookie_as_bearer: bool = True
 
 	def __post_init__(self):
 		required_waf_cookies = set()
@@ -61,6 +65,12 @@ class ProviderConfig:
 			waf_cookie_names=data.get('waf_cookie_names', defaults.waf_cookie_names if defaults else None),
 			use_proxy=data.get('use_proxy', default_use_proxy),
 			persist_profile=data.get('persist_profile', default_persist_profile),
+			quota_field=data.get('quota_field', defaults.quota_field if defaults else 'quota'),
+			used_quota_field=data.get('used_quota_field', defaults.used_quota_field if defaults else 'used_quota'),
+			quota_scale=data.get('quota_scale', defaults.quota_scale if defaults else 500000),
+			session_cookie_as_bearer=data.get(
+				'session_cookie_as_bearer', defaults.session_cookie_as_bearer if defaults else True
+			),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -105,6 +115,17 @@ class AppConfig:
 				waf_cookie_names=['acw_tc'],
 				use_proxy=True,
 				persist_profile=False,
+			),
+			'xingchiapi': ProviderConfig(
+				name='xingchiapi',
+				domain='https://xingchiapi.com',
+				login_path='/login',
+				sign_in_path='/api/v1/user/checkin?timezone=Asia%2FShanghai',
+				user_info_path='/api/v1/auth/me',
+				bypass_method=None,
+				quota_field='balance',
+				used_quota_field=None,
+				quota_scale=1,
 			),
 		}
 

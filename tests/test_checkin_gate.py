@@ -96,6 +96,92 @@ async def test_agentrouter_relogin_uses_checked_in_flag(monkeypatch):
 	assert outcome == 'success'
 
 
+class _FakeResponse:
+	def __init__(self, payload):
+		self.status_code = 200
+		self._payload = payload
+
+	def json(self):
+		return self._payload
+
+
+class _FakeInfoClient:
+	def __init__(self, payload):
+		self._payload = payload
+
+	def get(self, *args, **kwargs):
+		return _FakeResponse(self._payload)
+
+
+def test_get_user_info_reads_sub2api_balance_field():
+	provider = ProviderConfig(
+		name='xingchiapi',
+		domain='https://xingchiapi.com',
+		quota_field='balance',
+		used_quota_field=None,
+		quota_scale=1,
+	)
+
+	info = checkin.get_user_info(
+		_FakeInfoClient({'code': 0, 'data': {'balance': 5694.54183376}}),
+		{},
+		'https://xingchiapi.com/api/v1/auth/me',
+		provider,
+	)
+
+	assert info['quota'] == 5694.54
+	assert info['used_quota'] == 0
+	assert 'Used' not in info['display']
+
+
+class _FakeCheckinResponse:
+	def __init__(self, status_code, payload):
+		self.status_code = status_code
+		self.text = str(payload)
+		self._payload = payload
+
+	def json(self):
+		return self._payload
+
+
+class _FakeCheckinClient:
+	def __init__(self, response):
+		self._response = response
+
+	def post(self, *args, **kwargs):
+		return self._response
+
+
+def test_execute_check_in_reads_sub2api_response():
+	provider = ProviderConfig(
+		name='xingchiapi',
+		domain='https://xingchiapi.com',
+		sign_in_path='/api/v1/user/checkin',
+	)
+
+	success = _FakeCheckinClient(_FakeCheckinResponse(200, {'code': 0, 'message': 'success'}))
+	assert checkin.execute_check_in(success, 'acc', provider, {}) is True
+
+	already = _FakeCheckinClient(
+		_FakeCheckinResponse(400, {'code': 400, 'reason': 'CHECKIN_ALREADY_CLAIMED', 'message': 'already claimed'})
+	)
+	assert checkin.execute_check_in(already, 'acc', provider, {}) is True
+
+
+def test_get_user_info_keeps_new_api_quota_scale():
+	provider = ProviderConfig(name='anyrouter', domain='https://example.com')
+
+	info = checkin.get_user_info(
+		_FakeInfoClient({'success': True, 'data': {'quota': 500000, 'used_quota': 250000}}),
+		{},
+		'https://example.com/api/user/self',
+		provider,
+	)
+
+	assert info['quota'] == 1.0
+	assert info['used_quota'] == 0.5
+
+
 async def test_agentrouter_relogin_succeeds_when_checked_in_but_before_snapshot_failed(monkeypatch):
 	async def relogin(*args, **kwargs):
 		return True, True, '签到成功，额度已到账'

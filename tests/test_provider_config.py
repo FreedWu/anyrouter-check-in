@@ -37,6 +37,19 @@ def test_custom_provider_profile_persistence_defaults_to_false(monkeypatch):
 	assert config.providers['custom'].persist_profile is False
 
 
+def test_builtin_xingchiapi_reads_sub2api_balance(monkeypatch):
+	monkeypatch.delenv('PROVIDERS', raising=False)
+
+	provider = AppConfig.load_from_env().providers['xingchiapi']
+
+	assert provider.sign_in_path == '/api/v1/user/checkin?timezone=Asia%2FShanghai'
+	assert provider.user_info_path == '/api/v1/auth/me'
+	assert provider.quota_field == 'balance'
+	assert provider.used_quota_field is None
+	assert provider.quota_scale == 1
+	assert provider.session_cookie_as_bearer is True
+
+
 def test_provider_from_dict_inherits_profile_persistence_from_defaults():
 	defaults = ProviderConfig(name='custom', domain='https://old.example.com', persist_profile=True)
 

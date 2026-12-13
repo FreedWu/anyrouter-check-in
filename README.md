@@ -90,7 +90,7 @@
 
 - 如果未提供 `provider` 字段，默认使用 `anyrouter`（向后兼容）
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
-- `anyrouter` 与 `agentrouter` 配置已内置，无需填写
+- `anyrouter`、`agentrouter`、`xingchiapi` 配置已内置，无需填写
 
 如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
 
@@ -264,6 +264,10 @@
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）
   - `use_proxy: true`
+- `xingchiapi`（sub2api 二次开发站）：
+  - `sign_in_path: "/api/v1/user/checkin"`，`user_info_path: "/api/v1/auth/me"`
+  - 余额字段为 `balance`，用 `Authorization: Bearer` 认证（暂不支持邮箱密码）
+  - 配置：`"cookies": {"session": "Bearer <token>"}`，`api_user` 填 `/api/v1/auth/me` 返回的 `id`
 
 **重要提示**：
 
