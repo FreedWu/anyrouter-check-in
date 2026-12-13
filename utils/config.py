@@ -27,6 +27,8 @@ class ProviderConfig:
 	used_quota_field: str | None = 'used_quota'
 	quota_scale: float = 500000
 	session_cookie_as_bearer: bool = True
+	refresh_path: str | None = None
+	checkin_status_path: str | None = None
 
 	def __post_init__(self):
 		required_waf_cookies = set()
@@ -71,6 +73,8 @@ class ProviderConfig:
 			session_cookie_as_bearer=data.get(
 				'session_cookie_as_bearer', defaults.session_cookie_as_bearer if defaults else True
 			),
+			refresh_path=data.get('refresh_path', defaults.refresh_path if defaults else None),
+			checkin_status_path=data.get('checkin_status_path', defaults.checkin_status_path if defaults else None),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -126,6 +130,8 @@ class AppConfig:
 				quota_field='balance',
 				used_quota_field=None,
 				quota_scale=1,
+				refresh_path='/api/v1/auth/refresh',
+				checkin_status_path='/api/v1/user/checkin?timezone=Asia%2FShanghai',
 			),
 		}
 

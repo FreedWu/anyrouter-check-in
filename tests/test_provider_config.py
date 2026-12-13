@@ -48,6 +48,8 @@ def test_builtin_xingchiapi_reads_sub2api_balance(monkeypatch):
 	assert provider.used_quota_field is None
 	assert provider.quota_scale == 1
 	assert provider.session_cookie_as_bearer is True
+	assert provider.refresh_path == '/api/v1/auth/refresh'
+	assert provider.checkin_status_path == '/api/v1/user/checkin?timezone=Asia%2FShanghai'
 
 
 def test_provider_from_dict_inherits_profile_persistence_from_defaults():

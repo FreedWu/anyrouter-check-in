@@ -92,6 +92,16 @@ jobs:
           github-sessions-${{ github.ref_name }}-
           github-sessions-
 
+    # 星驰 refresh token 每次刷新都会轮换，必须跨 run 保存
+    - name: 恢复星驰会话缓存
+      uses: actions/cache@v5
+      with:
+        path: xingchiapi_sessions.json
+        key: xingchiapi-sessions-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          xingchiapi-sessions-${{ github.ref_name }}-
+          xingchiapi-sessions-
+
     # 当日已签到就跳过；CI 每次新 runner，不缓存这个文件功能就失效
     - name: 恢复签到记录缓存
       uses: actions/cache@v5

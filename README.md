@@ -235,6 +235,9 @@
 - `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
+- `refresh_path` (可选)：Bearer token 刷新接口，配合账号 `cookies.refresh_token` 自动续期
+- `checkin_status_path` (可选)：签到状态接口，返回 `data.claimed_today` 时跳过重复签到
+- `quota_field` / `used_quota_field` / `quota_scale` (可选)：用户信息里的余额字段与换算比例
 - `bypass_method` (可选)：WAF 绕过方法
   - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
@@ -267,7 +270,8 @@
 - `xingchiapi`（sub2api 二次开发站）：
   - `sign_in_path: "/api/v1/user/checkin"`，`user_info_path: "/api/v1/auth/me"`
   - 余额字段为 `balance`，用 `Authorization: Bearer` 认证（暂不支持邮箱密码）
-  - 配置：`"cookies": {"session": "Bearer <token>"}`，`api_user` 填 `/api/v1/auth/me` 返回的 `id`
+  - 配置：`"cookies": {"session": "Bearer <auth_token>", "refresh_token": "<refresh_token>"}`，`api_user` 填 `/api/v1/auth/me` 返回的 `id`
+  - 两个 token 都在 F12 → Application → Local Storage（`auth_token` / `refresh_token`）；`auth_token` 24h 过期，脚本会用 `refresh_token` 自动换新并轮换保存
 
 **重要提示**：
 

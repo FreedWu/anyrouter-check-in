@@ -4,10 +4,12 @@ AnyRouter.top 自动签到脚本
 """
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -20,7 +22,7 @@ import httpx
 from cloakbrowser import launch_async
 from dotenv import load_dotenv
 
-from utils import agentrouter_oauth
+from utils import agentrouter_oauth, xingchiapi_session
 from utils.anyrouter_session import load_refresh_state, save_refresh_state
 from utils.browser import (
 	BrowserLoginResult,
@@ -143,6 +145,51 @@ def refresh_anyrouter_token(client, account, configured: str, domain: str, heade
 	return data.get('access_token')
 
 
+def token_expiring(token: str, margin: int = 300) -> bool:
+	"""JWT exp 已到或即将到期；解析不了就当作有效，交给服务端判断。"""
+	try:
+		payload = token.split('.')[1]
+		payload += '=' * (-len(payload) % 4)
+		exp = json.loads(base64.urlsafe_b64decode(payload)).get('exp')
+		return bool(exp) and exp <= time.time() + margin
+	except Exception:
+		return False
+
+
+def refresh_xingchiapi_token(
+	client, account, configured_refresh: str, provider_config, access_token: str | None = None
+) -> str | None:
+	"""sub2api：用 refresh token 换 access token，refresh token 每次轮换并立刻存。"""
+	if not configured_refresh or not provider_config.refresh_path:
+		return None
+	refresh = xingchiapi_session.load_refresh(account, configured_refresh)
+	headers = {'Content-Type': 'application/json'}
+	if access_token:
+		headers['Authorization'] = f'Bearer {access_token}'
+	try:
+		response = client.post(
+			f'{provider_config.domain}{provider_config.refresh_path}',
+			json={'refresh_token': refresh},
+			headers=headers,
+			timeout=30,
+		)
+	except Exception as e:
+		print(f'[WARN] {account.name or account.api_user}: 星驰 token refresh failed - {str(e)[:60]}')
+		return None
+	if response.status_code != 200:
+		print(f'[WARN] {account.name or account.api_user}: 星驰 token refresh HTTP {response.status_code}')
+		return None
+	try:
+		data = response.json().get('data') or {}
+	except ValueError:
+		return None
+	if not data.get('access_token'):
+		print(f'[WARN] {account.name or account.api_user}: 星驰 token refresh 未返回 access_token')
+		return None
+	xingchiapi_session.save_refresh(account, configured_refresh, data.get('refresh_token') or refresh)
+	return data['access_token']
+
+
 def checkin_disabled(client, domain: str, headers: dict) -> bool:
 	"""anyrouter 升级后签到是站点级开关，关了就跳过，别报 404 失败。"""
 	try:
@@ -150,6 +197,18 @@ def checkin_disabled(client, domain: str, headers: dict) -> bool:
 		return (response.json().get('data') or {}).get('checkin_enabled') is False
 	except Exception:
 		return False
+
+
+def get_checkin_status(client, provider_config, headers: dict) -> dict | None:
+	"""sub2api 状态接口：enabled / claimed_today 直接可用，省掉重复 POST。"""
+	try:
+		response = client.get(
+			f'{provider_config.domain}{provider_config.checkin_status_path}', headers=headers, timeout=20
+		)
+		data = response.json().get('data')
+		return data if isinstance(data, dict) else None
+	except Exception:
+		return None
 
 
 WAF_COOKIE_ATTEMPTS = 3
@@ -538,6 +597,9 @@ async def run_check_in_requests(
 	if configured_refresh:
 		# 轮换后的 refresh 由 state 单独设置；配置里的旧值若留在 jar 里会重复发送，服务端取到旧的返回 401
 		all_cookies = {k: v for k, v in all_cookies.items() if k not in ('new_api_refresh', 'new_api_has_session')}
+	xingchiapi_refresh = str(all_cookies.get('refresh_token') or '')
+	if xingchiapi_refresh:
+		all_cookies = {k: v for k, v in all_cookies.items() if k != 'refresh_token'}
 	try:
 		client_kwargs: dict = {'http2': True, 'timeout': 30.0}
 		proxy_url = get_proxy_server(use_proxy=use_proxy)
@@ -570,6 +632,11 @@ async def run_check_in_requests(
 			refreshed = refresh_anyrouter_token(client, account, configured_refresh, provider_config.domain, headers)
 			if refreshed:
 				bearer = refreshed
+			# 星驰（sub2api）：access token 只有 24h，过期前用 refresh token 换新的
+			if provider_config.refresh_path and xingchiapi_refresh and (not bearer or token_expiring(bearer)):
+				refreshed = refresh_xingchiapi_token(client, account, xingchiapi_refresh, provider_config, bearer)
+				if refreshed:
+					bearer = refreshed
 			if bearer:
 				headers['Authorization'] = f'Bearer {bearer}'
 
@@ -586,7 +653,21 @@ async def run_check_in_requests(
 
 			if provider_config.needs_manual_check_in():
 				result = None
-				if checkin_disabled(client, provider_config.domain, headers):
+				status = (
+					get_checkin_status(client, provider_config, headers)
+					if provider_config.checkin_status_path
+					else None
+				)
+				if status is not None:
+					if status.get('enabled') is False:
+						print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
+					elif status.get('claimed_today') is True:
+						print(f'[INFO] {account_name}: 今日已签到，跳过 check-in')
+						user_info_after = get_user_info(client, headers, user_info_url, provider_config)
+						return 'success', user_info_before, user_info_after
+					else:
+						result = execute_check_in(client, account_name, provider_config, headers)
+				elif checkin_disabled(client, provider_config.domain, headers):
 					print(f'[INFO] {account_name}: 站点未开启签到，跳过 check-in')
 				else:
 					result = execute_check_in(client, account_name, provider_config, headers)

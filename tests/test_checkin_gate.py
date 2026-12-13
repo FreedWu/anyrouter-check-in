@@ -79,6 +79,22 @@ async def test_manual_check_in_unknown_balance_is_not_recorded(monkeypatch):
 	assert outcome == 'pending'
 
 
+async def test_claimed_today_skips_post(monkeypatch):
+	_stub_user_info(monkeypatch, _snapshot(100.0), _snapshot(100.0))
+	monkeypatch.setattr(checkin, 'get_checkin_status', lambda *a: {'claimed_today': True})
+	monkeypatch.setattr(checkin, 'execute_check_in', lambda *a: (_ for _ in ()).throw(AssertionError('posted')))
+	account = AccountConfig(cookies={'a': 'b'}, api_user='1', provider='xingchiapi', name='acc')
+	provider = ProviderConfig(
+		name='xingchiapi',
+		domain='https://xingchiapi.com',
+		sign_in_path='/api/v1/user/checkin',
+		checkin_status_path='/api/v1/user/checkin',
+	)
+
+	outcome, _, _ = await _run(account, provider)
+	assert outcome == 'success'
+
+
 async def test_agentrouter_relogin_uses_checked_in_flag(monkeypatch):
 	async def relogin(*args, **kwargs):
 		return True, False, '登录成功，今日已签到'
@@ -166,6 +182,30 @@ def test_execute_check_in_reads_sub2api_response():
 		_FakeCheckinResponse(400, {'code': 400, 'reason': 'CHECKIN_ALREADY_CLAIMED', 'message': 'already claimed'})
 	)
 	assert checkin.execute_check_in(already, 'acc', provider, {}) is True
+
+
+def test_refresh_xingchiapi_token_rotates_and_persists(tmp_path, monkeypatch):
+	from utils import xingchiapi_session
+
+	monkeypatch.setenv('CHECKIN_STATE_DIR', str(tmp_path))
+	provider = ProviderConfig(
+		name='xingchiapi',
+		domain='https://xingchiapi.com',
+		refresh_path='/api/v1/auth/refresh',
+	)
+	account = AccountConfig(cookies={}, api_user='1', provider='xingchiapi', name='acc')
+	client = _FakeCheckinClient(
+		_FakeCheckinResponse(
+			200,
+			{'code': 0, 'data': {'access_token': 'new-access', 'refresh_token': 'new-refresh'}},
+		)
+	)
+
+	token = checkin.refresh_xingchiapi_token(client, account, 'old-refresh', provider)
+
+	assert token == 'new-access'
+	assert xingchiapi_session.load_refresh(account, 'old-refresh') == 'new-refresh'
+	assert xingchiapi_session.load_refresh(account, 'other') == 'other'
 
 
 def test_get_user_info_keeps_new_api_quota_scale():
